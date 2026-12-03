@@ -26,7 +26,10 @@ uploads it all.
    `aoc-run` GitHub workflow with the program and its input. It then waits for the run to finish
    and reads the result from the run's log. One run takes about 25 seconds.
 4. The **dashboard** joins `aoc-runs` with Agent Builder's OpenTelemetry traces. It shows tokens,
-   LLM calls and tool calls for each puzzle part.
+   LLM calls and tool calls for each puzzle part. Each table row's **⋮** menu opens:
+   - the workflow execution
+   - the agent conversation, where **View Trace** shows every LLM and tool span
+   - the GitHub Actions run that executed the program
 
 ## What's in the repo
 
