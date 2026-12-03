@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+.local/
+.DS_Store
+# Never commit Advent of Code puzzle text or inputs (AoC asks that they not be redistributed)
+input*.txt
+inputs/
+puzzles/
+*.input

@@ -1,0 +1,178 @@
+name: AoC - Run Python
+description: >-
+  Runs a Python program exactly as given, with `input` on stdin, on a GitHub Actions runner
+  of ${AOC_GITHUB_REPO} (workflow aoc-run.yml), inside a container with no network and no
+  credentials. Dispatches the run with the program as inputs, polls it, and reads the result
+  from the job log. This is the only place code runs: to use another sandbox, replace this
+  workflow and keep its inputs and outputs. The only credential is the dispatch token in the
+  aoc-github connector.
+enabled: true
+tags: [aoc, sandbox]
+settings:
+  timeout: 15m
+triggers:
+  - type: manual
+inputs:
+  - name: code
+    type: string
+    required: true
+  - name: input
+    type: string
+    required: false
+    default: ""
+  - name: timeout_s
+    type: number
+    required: false
+    default: 60
+consts:
+  repo: ${AOC_GITHUB_REPO}
+steps:
+  - name: job
+    type: data.set
+    with:
+      job_id: "{{ execution.id }}"
+      timeout_s: "{{ inputs.timeout_s | default: 60 }}"
+      payload_chars: "{{ inputs.code | json | size | plus: 0 }}"
+      input_chars: "{{ inputs.input | default: '' | json | size | plus: 0 }}"
+      done: "false"
+
+  - name: size
+    type: data.set
+    with:
+      payload_chars: "${{ variables.payload_chars | plus: variables.input_chars }}"
+
+  # workflow_dispatch inputs are limited to ~65,535 characters of JSON in total
+  - name: too_large
+    type: if
+    condition: "${{ variables.payload_chars > 63000 }}"
+    steps:
+      - name: too_large_output
+        type: workflow.output
+        with:
+          stdout: ""
+          answer: ""
+          stderr: "[sandbox] program + input are {{ variables.payload_chars }} JSON characters; GitHub workflow_dispatch accepts about 65,000. Run this puzzle in another sandbox (see README)."
+          exit_code: -1
+          timed_out: false
+          duration_ms: 0
+          sandbox: github
+          sandbox_run_url: ""
+
+  - name: dispatch
+    type: http
+    connector-id: aoc-github
+    timeout: 30s
+    with:
+      method: POST
+      path: "/repos/{{ consts.repo }}/actions/workflows/aoc-run.yml/dispatches"
+      body:
+        ref: main
+        return_run_details: true
+        inputs:
+          job_id: "{{ variables.job_id }}"
+          code: "${{ inputs.code }}"
+          input: "${{ inputs.input | default: '' }}"
+          timeout_s: "{{ variables.timeout_s }}"
+    on-failure:
+      retry:
+        max-attempts: 3
+        delay: 5s
+        condition: "${{ error.message contains '[5' or error.type == 'TimeoutError' }}"
+
+  - name: gh_run
+    type: data.set
+    with:
+      run_id: "{{ steps.dispatch.output.data.workflow_run_id }}"
+      run_url: "{{ steps.dispatch.output.data.html_url }}"
+
+  # A run takes ~20s (queue + image pull); first look after 12s, then every 3s.
+  - name: wait_for_run
+    type: while
+    condition: "${{ variables.done != 'true' }}"
+    max-iterations:
+      limit: 200
+      on-limit: continue
+    steps:
+      - name: pause
+        type: wait
+        with:
+          duration: "{% if while.iteration == 0 %}12s{% else %}3s{% endif %}"
+      - name: run_status
+        type: http
+        connector-id: aoc-github
+        timeout: 30s
+        with:
+          method: GET
+          path: "/repos/{{ consts.repo }}/actions/runs/{{ variables.run_id }}"
+        on-failure:
+          continue: true
+      - name: completed
+        type: if
+        condition: "${{ steps.run_status.output.data.status == 'completed' }}"
+        steps:
+          - name: mark_done
+            type: data.set
+            with:
+              done: "true"
+              conclusion: "{{ steps.run_status.output.data.conclusion }}"
+
+  - name: jobs
+    type: http
+    connector-id: aoc-github
+    timeout: 30s
+    with:
+      method: GET
+      path: "/repos/{{ consts.repo }}/actions/runs/{{ variables.run_id }}/jobs"
+
+  - name: log
+    type: http
+    connector-id: aoc-github
+    max-step-size: 5mb
+    timeout: 60s
+    with:
+      method: GET
+      path: "/repos/{{ consts.repo }}/actions/jobs/{{ steps.jobs.output.data.jobs[0].id }}/logs"
+    on-failure:
+      retry:
+        max-attempts: 5
+        delay: 3s
+      continue: true
+
+  - name: parse
+    type: data.set
+    with:
+      has_result: "{% if steps.log.output.data contains '##AOC_RESULT_BEGIN## ' %}true{% else %}false{% endif %}"
+      result_b64: "{{ steps.log.output.data | split: '##AOC_RESULT_BEGIN## ' | last | split: ' ##AOC_RESULT_END##' | first | strip }}"
+
+  - name: no_result
+    type: if
+    condition: "${{ variables.has_result != 'true' }}"
+    steps:
+      - name: no_result_output
+        type: workflow.output
+        with:
+          stdout: ""
+          answer: ""
+          stderr: "[sandbox] the GitHub Actions run finished without a result (status {{ variables.done }}, conclusion {{ variables.conclusion | default: 'unknown' }}); see {{ variables.run_url }}"
+          exit_code: -1
+          timed_out: "${{ variables.done != 'true' }}"
+          duration_ms: 0
+          sandbox: github
+          sandbox_run_url: "{{ variables.run_url }}"
+
+  - name: decode
+    type: data.set
+    with:
+      result: "${{ variables.result_b64 | base64_decode | json_parse }}"
+
+  - name: result
+    type: workflow.output
+    with:
+      stdout: "${{ variables.result.stdout }}"
+      answer: "{{ variables.result.stdout | strip | split: '\n' | last | strip }}"
+      stderr: "${{ variables.result.stderr }}"
+      exit_code: "${{ variables.result.exit_code }}"
+      timed_out: "${{ variables.result.timed_out }}"
+      duration_ms: "${{ variables.result.duration_ms }}"
+      sandbox: github
+      sandbox_run_url: "{{ variables.run_url }}"

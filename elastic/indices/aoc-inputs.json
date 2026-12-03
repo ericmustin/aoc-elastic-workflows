@@ -1,0 +1,11 @@
+{
+  "mappings": {
+    "dynamic": false,
+    "properties": {
+      "year": {"type": "integer"},
+      "day": {"type": "integer"},
+      "input": {"type": "text", "index": false},
+      "fetched_at": {"type": "date"}
+    }
+  }
+}

@@ -1,0 +1,1130 @@
+{
+  "id": "aoc-elastic-workflows",
+  "data": {
+    "title": "Advent of Code · Workflows + Agent Builder",
+    "description": "Auto-solving Advent of Code with Elastic Workflows, Agent Builder and a sandboxed code runner.",
+    "tags": [],
+    "time_range": {
+      "from": "now-30d",
+      "to": "now"
+    },
+    "refresh_interval": {
+      "pause": false,
+      "value": 60000
+    },
+    "filters": [],
+    "pinned_panels": [],
+    "options": {
+      "auto_apply_filters": true,
+      "hide_panel_titles": false,
+      "hide_panel_borders": false,
+      "use_margins": true,
+      "sync_colors": true,
+      "sync_tooltips": true,
+      "sync_cursor": true
+    },
+    "panels": [
+      {
+        "id": "intro",
+        "type": "markdown",
+        "grid": {
+          "x": 0,
+          "y": 0,
+          "w": 48,
+          "h": 5
+        },
+        "config": {
+          "content": "### 🎄 Advent of Code, solved by Elastic Workflows + Agent Builder\n**[AoC - Nightly solver](/app/workflows/aoc-nightly)** runs at 00:01 and 00:30 US Eastern (puzzles unlock at midnight EST) and calls\n**[AoC - Solve puzzle part](/app/workflows/aoc-solve-part)** for each unsolved part. That workflow fetches the puzzle and caches the input in `aoc-inputs`, then asks the\n**[aoc-solver agent](/app/agent_builder/agents/aoc-solver)** for a Python program. The agent tests the program on the puzzle's example through its `aoc.run_python` workflow tool.\n**[AoC - Run Python](/app/workflows/aoc-run-python)** runs the code on GitHub Actions, in a container with no network. The workflow checks the example, runs the real input, submits the answer, parses the verdict and retries with feedback.\nEvery attempt is logged in `aoc-runs`. The *Agent work* panels join those attempts to Agent Builder's OTel traces (`traces-agent_builder.otel-default`).",
+          "settings": {
+            "open_links_in_new_tab": false
+          }
+        }
+      },
+      {
+        "id": "stars",
+        "type": "vis",
+        "grid": {
+          "x": 0,
+          "y": 5,
+          "w": 8,
+          "h": 6
+        },
+        "config": {
+          "type": "metric",
+          "title": "Stars ⭐",
+          "description": "Distinct puzzle parts with a correct answer (or already solved).",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE verdict IN (\"correct\", \"already_solved\") | STATS `Stars ⭐` = COUNT_DISTINCT(puzzle)"
+          },
+          "styling": {
+            "density": "default",
+            "primary": {
+              "position": "bottom",
+              "labels": {
+                "alignment": "left"
+              },
+              "value": {
+                "alignment": "right",
+                "sizing": "auto"
+              }
+            }
+          },
+          "metrics": [
+            {
+              "column": "Stars ⭐",
+              "type": "primary",
+              "color": {
+                "type": "auto"
+              },
+              "format": {
+                "type": "number",
+                "decimals": 0,
+                "compact": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "solutions",
+        "type": "vis",
+        "grid": {
+          "x": 8,
+          "y": 5,
+          "w": 8,
+          "h": 6
+        },
+        "config": {
+          "type": "metric",
+          "title": "Programs generated",
+          "description": "Agent attempts (each is one Agent Builder conversation).",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE conversation_id IS NOT NULL | STATS `Programs generated` = COUNT(*)"
+          },
+          "styling": {
+            "density": "default",
+            "primary": {
+              "position": "bottom",
+              "labels": {
+                "alignment": "left"
+              },
+              "value": {
+                "alignment": "right",
+                "sizing": "auto"
+              }
+            }
+          },
+          "metrics": [
+            {
+              "column": "Programs generated",
+              "type": "primary",
+              "color": {
+                "type": "auto"
+              },
+              "format": {
+                "type": "number",
+                "decimals": 0,
+                "compact": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "first_try",
+        "type": "vis",
+        "grid": {
+          "x": 16,
+          "y": 5,
+          "w": 8,
+          "h": 6
+        },
+        "config": {
+          "type": "metric",
+          "title": "Solved on first attempt",
+          "description": "Share of correct parts whose first program was right.",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE verdict == \"correct\" | STATS ok = COUNT(*) WHERE attempt == 1, n = COUNT(*) | EVAL `First-try rate` = TO_DOUBLE(ok) / n | KEEP `First-try rate`"
+          },
+          "styling": {
+            "density": "default",
+            "primary": {
+              "position": "bottom",
+              "labels": {
+                "alignment": "left"
+              },
+              "value": {
+                "alignment": "right",
+                "sizing": "auto"
+              }
+            }
+          },
+          "metrics": [
+            {
+              "column": "First-try rate",
+              "type": "primary",
+              "color": {
+                "type": "auto"
+              },
+              "format": {
+                "type": "percent",
+                "decimals": 0,
+                "compact": false
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "median_solve",
+        "type": "vis",
+        "grid": {
+          "x": 24,
+          "y": 5,
+          "w": 8,
+          "h": 6
+        },
+        "config": {
+          "type": "metric",
+          "title": "Median time to solve",
+          "description": "Median minutes from workflow start to an accepted answer.",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE verdict == \"correct\" | STATS m = MEDIAN(run_elapsed_s) | EVAL `Median minutes to solve` = ROUND(m / 60.0, 1) | KEEP `Median minutes to solve`"
+          },
+          "styling": {
+            "density": "default",
+            "primary": {
+              "position": "bottom",
+              "labels": {
+                "alignment": "left"
+              },
+              "value": {
+                "alignment": "right",
+                "sizing": "auto"
+              }
+            }
+          },
+          "metrics": [
+            {
+              "column": "Median minutes to solve",
+              "type": "primary",
+              "color": {
+                "type": "auto"
+              },
+              "format": {
+                "type": "number",
+                "decimals": 1,
+                "compact": false
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "tokens",
+        "type": "vis",
+        "grid": {
+          "x": 32,
+          "y": 5,
+          "w": 8,
+          "h": 6
+        },
+        "config": {
+          "type": "metric",
+          "title": "LLM tokens",
+          "description": "Input + output tokens across all agent attempts.",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | STATS `LLM tokens` = SUM(tokens_in) + SUM(tokens_out)"
+          },
+          "styling": {
+            "density": "default",
+            "primary": {
+              "position": "bottom",
+              "labels": {
+                "alignment": "left"
+              },
+              "value": {
+                "alignment": "right",
+                "sizing": "auto"
+              }
+            }
+          },
+          "metrics": [
+            {
+              "column": "LLM tokens",
+              "type": "primary",
+              "color": {
+                "type": "auto"
+              },
+              "format": {
+                "type": "number",
+                "decimals": 0,
+                "compact": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "sandbox_runs",
+        "type": "vis",
+        "grid": {
+          "x": 40,
+          "y": 5,
+          "w": 8,
+          "h": 6
+        },
+        "config": {
+          "type": "metric",
+          "title": "Sandbox tool calls by agent",
+          "description": "Times the agent ran its own code on examples (from traces).",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM traces-agent_builder.otel-default | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend AND attributes.gen_ai.conversation.id IS NOT NULL | EVAL conversation_hash = attributes.gen_ai.conversation.id, is_llm = name LIKE \"chat *\", is_tool = name LIKE \"execute_tool*\", d_s = duration / 1e9 | LOOKUP JOIN aoc-runs ON conversation_hash | WHERE puzzle IS NOT NULL | STATS `Agent sandbox calls` = COUNT(*) WHERE is_tool"
+          },
+          "styling": {
+            "density": "default",
+            "primary": {
+              "position": "bottom",
+              "labels": {
+                "alignment": "left"
+              },
+              "value": {
+                "alignment": "right",
+                "sizing": "auto"
+              }
+            }
+          },
+          "metrics": [
+            {
+              "column": "Agent sandbox calls",
+              "type": "primary",
+              "color": {
+                "type": "auto"
+              },
+              "format": {
+                "type": "number",
+                "decimals": 0,
+                "compact": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "attempts",
+        "type": "vis",
+        "grid": {
+          "x": 0,
+          "y": 11,
+          "w": 24,
+          "h": 13
+        },
+        "config": {
+          "type": "xy",
+          "title": "Attempts per puzzle part, by outcome",
+          "description": "Each bar segment is one attempt and its verdict: AoC's reply, or the workflow's own check (example_fail, runtime_error, duplicate_answer).",
+          "legend": {
+            "visibility": "visible",
+            "placement": "outside",
+            "position": "bottom",
+            "layout": {
+              "type": "grid",
+              "truncate": {
+                "max_lines": 1
+              }
+            }
+          },
+          "axis": {
+            "x": {
+              "title": {
+                "visible": false
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": false
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "ordinal",
+              "domain": {
+                "type": "fit",
+                "rounding": false
+              }
+            },
+            "y": {
+              "title": {
+                "visible": true
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": true
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "linear",
+              "domain": {
+                "type": "full",
+                "rounding": true
+              }
+            }
+          },
+          "styling": {
+            "overlays": {
+              "partial_buckets": {
+                "visible": false
+              },
+              "current_time_marker": {
+                "visible": false
+              }
+            },
+            "bars": {
+              "minimum_height": 1,
+              "data_labels": {
+                "visible": false
+              }
+            }
+          },
+          "layers": [
+            {
+              "sampling": 1,
+              "ignore_global_filters": false,
+              "data_source": {
+                "type": "esql",
+                "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE attempt IS NOT NULL | STATS attempts = COUNT(*) BY puzzle, verdict | SORT puzzle"
+              },
+              "type": "bar_stacked",
+              "x": {
+                "column": "puzzle",
+                "label": "puzzle"
+              },
+              "y": [
+                {
+                  "column": "attempts",
+                  "label": "attempts",
+                  "axis": "y"
+                }
+              ],
+              "breakdown_by": {
+                "column": "verdict",
+                "color": {
+                  "mode": "categorical",
+                  "palette": "default",
+                  "mapping": [
+                    {
+                      "values": [
+                        "correct"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#54B399"
+                      }
+                    },
+                    {
+                      "values": [
+                        "already_solved"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#98A2B3"
+                      }
+                    },
+                    {
+                      "values": [
+                        "dry_run"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#B0B8C5"
+                      }
+                    },
+                    {
+                      "values": [
+                        "wrong"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#E7664C"
+                      }
+                    },
+                    {
+                      "values": [
+                        "too_high"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#DA8B45"
+                      }
+                    },
+                    {
+                      "values": [
+                        "too_low"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#D6BF57"
+                      }
+                    },
+                    {
+                      "values": [
+                        "example_fail"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#6092C0"
+                      }
+                    },
+                    {
+                      "values": [
+                        "runtime_error"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#9170B8"
+                      }
+                    },
+                    {
+                      "values": [
+                        "duplicate_answer"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#D36086"
+                      }
+                    },
+                    {
+                      "values": [
+                        "rate_limited"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#B9A888"
+                      }
+                    },
+                    {
+                      "values": [
+                        "dry_run_correct"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#A6D6C3"
+                      }
+                    },
+                    {
+                      "values": [
+                        "dry_run_wrong"
+                      ],
+                      "color": {
+                        "type": "color_code",
+                        "value": "#F0B8A8"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "solve_time",
+        "type": "vis",
+        "grid": {
+          "x": 24,
+          "y": 11,
+          "w": 24,
+          "h": 13
+        },
+        "config": {
+          "type": "xy",
+          "title": "Minutes to solve each part",
+          "description": "Wall-clock minutes from the solve workflow's start to AoC accepting the answer, including retries and cooldowns.",
+          "legend": {
+            "visibility": "visible",
+            "placement": "outside",
+            "position": "bottom",
+            "layout": {
+              "type": "grid",
+              "truncate": {
+                "max_lines": 1
+              }
+            }
+          },
+          "axis": {
+            "x": {
+              "title": {
+                "visible": false
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": false
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "ordinal",
+              "domain": {
+                "type": "fit",
+                "rounding": false
+              }
+            },
+            "y": {
+              "title": {
+                "visible": true
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": true
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "linear",
+              "domain": {
+                "type": "full",
+                "rounding": true
+              }
+            }
+          },
+          "styling": {
+            "overlays": {
+              "partial_buckets": {
+                "visible": false
+              },
+              "current_time_marker": {
+                "visible": false
+              }
+            },
+            "bars": {
+              "minimum_height": 1,
+              "data_labels": {
+                "visible": false
+              }
+            }
+          },
+          "layers": [
+            {
+              "sampling": 1,
+              "ignore_global_filters": false,
+              "data_source": {
+                "type": "esql",
+                "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE verdict == \"correct\" | STATS minutes = ROUND(MAX(run_elapsed_s) / 60.0, 1) BY puzzle | SORT puzzle"
+              },
+              "type": "bar",
+              "x": {
+                "column": "puzzle",
+                "label": "puzzle"
+              },
+              "y": [
+                {
+                  "column": "minutes",
+                  "label": "minutes",
+                  "axis": "y"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "agent_work",
+        "type": "vis",
+        "grid": {
+          "x": 0,
+          "y": 24,
+          "w": 24,
+          "h": 13
+        },
+        "config": {
+          "type": "xy",
+          "title": "Agent work per puzzle part (Agent Builder traces)",
+          "description": "LLM calls and sandbox tool calls the aoc-solver agent made, from OTel spans joined to aoc-runs on the hashed conversation id.",
+          "legend": {
+            "visibility": "visible",
+            "placement": "outside",
+            "position": "bottom",
+            "layout": {
+              "type": "grid",
+              "truncate": {
+                "max_lines": 1
+              }
+            }
+          },
+          "axis": {
+            "x": {
+              "title": {
+                "visible": false
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": false
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "ordinal",
+              "domain": {
+                "type": "fit",
+                "rounding": false
+              }
+            },
+            "y": {
+              "title": {
+                "visible": true
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": true
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "linear",
+              "domain": {
+                "type": "full",
+                "rounding": true
+              }
+            }
+          },
+          "styling": {
+            "overlays": {
+              "partial_buckets": {
+                "visible": false
+              },
+              "current_time_marker": {
+                "visible": false
+              }
+            },
+            "bars": {
+              "minimum_height": 1,
+              "data_labels": {
+                "visible": false
+              }
+            }
+          },
+          "layers": [
+            {
+              "sampling": 1,
+              "ignore_global_filters": false,
+              "data_source": {
+                "type": "esql",
+                "query": "FROM traces-agent_builder.otel-default | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend AND attributes.gen_ai.conversation.id IS NOT NULL | EVAL conversation_hash = attributes.gen_ai.conversation.id, is_llm = name LIKE \"chat *\", is_tool = name LIKE \"execute_tool*\", d_s = duration / 1e9 | LOOKUP JOIN aoc-runs ON conversation_hash | WHERE puzzle IS NOT NULL | STATS `LLM calls` = COUNT(*) WHERE is_llm, `sandbox tool calls` = COUNT(*) WHERE is_tool BY puzzle | SORT puzzle"
+              },
+              "type": "bar",
+              "x": {
+                "column": "puzzle",
+                "label": "puzzle"
+              },
+              "y": [
+                {
+                  "column": "LLM calls",
+                  "label": "LLM calls",
+                  "axis": "y"
+                },
+                {
+                  "column": "sandbox tool calls",
+                  "label": "sandbox tool calls",
+                  "axis": "y"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "tokens_by_puzzle",
+        "type": "vis",
+        "grid": {
+          "x": 24,
+          "y": 24,
+          "w": 24,
+          "h": 13
+        },
+        "config": {
+          "type": "xy",
+          "title": "Tokens per puzzle part",
+          "description": "Input tokens (most are cached prompt) and output tokens summed over all attempts.",
+          "legend": {
+            "visibility": "visible",
+            "placement": "outside",
+            "position": "bottom",
+            "layout": {
+              "type": "grid",
+              "truncate": {
+                "max_lines": 1
+              }
+            }
+          },
+          "axis": {
+            "x": {
+              "title": {
+                "visible": false
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": false
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "ordinal",
+              "domain": {
+                "type": "fit",
+                "rounding": false
+              }
+            },
+            "y": {
+              "title": {
+                "visible": true
+              },
+              "ticks": {
+                "visible": true
+              },
+              "grid": {
+                "visible": true
+              },
+              "labels": {
+                "orientation": "horizontal"
+              },
+              "scale": "linear",
+              "domain": {
+                "type": "full",
+                "rounding": true
+              }
+            }
+          },
+          "styling": {
+            "overlays": {
+              "partial_buckets": {
+                "visible": false
+              },
+              "current_time_marker": {
+                "visible": false
+              }
+            },
+            "bars": {
+              "minimum_height": 1,
+              "data_labels": {
+                "visible": false
+              }
+            }
+          },
+          "layers": [
+            {
+              "sampling": 1,
+              "ignore_global_filters": false,
+              "data_source": {
+                "type": "esql",
+                "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE tokens_in IS NOT NULL | STATS `input tokens` = SUM(tokens_in), `output tokens` = SUM(tokens_out) BY puzzle | SORT puzzle"
+              },
+              "type": "bar_stacked",
+              "x": {
+                "column": "puzzle",
+                "label": "puzzle"
+              },
+              "y": [
+                {
+                  "column": "input tokens",
+                  "label": "input tokens",
+                  "axis": "y"
+                },
+                {
+                  "column": "output tokens",
+                  "label": "output tokens",
+                  "axis": "y"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "attempt_log",
+        "type": "vis",
+        "grid": {
+          "x": 0,
+          "y": 37,
+          "w": 48,
+          "h": 15
+        },
+        "config": {
+          "type": "data_table",
+          "title": "Attempt log",
+          "description": "Every attempt, newest first (event: submitted, replay or dry_run). sandbox run links to the GitHub Actions run that executed the program. Code is stored in aoc-runs.code.",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM aoc-runs | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend | WHERE attempt IS NOT NULL OR verdict == \"already_solved\" | EVAL minutes = ROUND(run_elapsed_s / 60.0, 1), tokens = tokens_in + tokens_out | SORT @timestamp DESC | LIMIT 200 | KEEP @timestamp, puzzle, attempt, event, verdict, answer, example_ok, exec_ms, minutes, tokens, approach, aoc_message, sandbox, sandbox_run_url, workflow_run_id"
+          },
+          "metrics": [
+            {
+              "column": "attempt",
+              "label": "attempt",
+              "visible": true,
+              "alignment": "right"
+            },
+            {
+              "column": "exec_ms",
+              "label": "run ms",
+              "visible": true,
+              "alignment": "right"
+            },
+            {
+              "column": "minutes",
+              "label": "minutes",
+              "visible": true,
+              "alignment": "right"
+            },
+            {
+              "column": "tokens",
+              "label": "tokens",
+              "visible": true,
+              "alignment": "right"
+            }
+          ],
+          "rows": [
+            {
+              "column": "@timestamp",
+              "label": "time",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            },
+            {
+              "column": "puzzle",
+              "label": "puzzle",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": true
+            },
+            {
+              "column": "event",
+              "label": "event",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": true
+            },
+            {
+              "column": "verdict",
+              "label": "verdict",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": true
+            },
+            {
+              "column": "answer",
+              "label": "answer",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            },
+            {
+              "column": "example_ok",
+              "label": "example passed",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            },
+            {
+              "column": "approach",
+              "label": "approach",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            },
+            {
+              "column": "aoc_message",
+              "label": "AoC says",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            },
+            {
+              "column": "sandbox",
+              "label": "sandbox",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": true
+            },
+            {
+              "column": "sandbox_run_url",
+              "label": "sandbox run",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            },
+            {
+              "column": "workflow_run_id",
+              "label": "workflow run",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "agent_spans",
+        "type": "vis",
+        "grid": {
+          "x": 0,
+          "y": 52,
+          "w": 24,
+          "h": 14
+        },
+        "config": {
+          "type": "data_table",
+          "title": "Agent trace per attempt",
+          "description": "Per Agent Builder conversation: LLM time, total agent time, LLM and tool calls (traces-agent_builder.otel-default).",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM traces-agent_builder.otel-default | WHERE @timestamp >= ?_tstart AND @timestamp <= ?_tend AND attributes.gen_ai.conversation.id IS NOT NULL | EVAL conversation_hash = attributes.gen_ai.conversation.id, is_llm = name LIKE \"chat *\", is_tool = name LIKE \"execute_tool*\", d_s = duration / 1e9 | LOOKUP JOIN aoc-runs ON conversation_hash | WHERE puzzle IS NOT NULL | STATS `LLM s` = SUM(d_s) WHERE is_llm, `agent s` = MAX(d_s) WHERE name LIKE \"invoke_agent*\", `LLM calls` = COUNT(*) WHERE is_llm, `tool calls` = COUNT(*) WHERE is_tool BY puzzle, attempt, conversation_hash | EVAL `LLM s` = ROUND(`LLM s`, 1), `agent s` = ROUND(`agent s`, 1) | SORT puzzle, attempt"
+          },
+          "metrics": [
+            {
+              "column": "attempt",
+              "label": "attempt",
+              "visible": true,
+              "alignment": "right"
+            },
+            {
+              "column": "LLM calls",
+              "label": "LLM calls",
+              "visible": true,
+              "alignment": "right"
+            },
+            {
+              "column": "tool calls",
+              "label": "tool calls",
+              "visible": true,
+              "alignment": "right"
+            },
+            {
+              "column": "LLM s",
+              "label": "LLM s",
+              "visible": true,
+              "alignment": "right"
+            },
+            {
+              "column": "agent s",
+              "label": "agent s",
+              "visible": true,
+              "alignment": "right"
+            }
+          ],
+          "rows": [
+            {
+              "column": "puzzle",
+              "label": "puzzle",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": true
+            },
+            {
+              "column": "conversation_hash",
+              "label": "trace conversation id",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "workflow_runs",
+        "type": "vis",
+        "grid": {
+          "x": 24,
+          "y": 52,
+          "w": 24,
+          "h": 14
+        },
+        "config": {
+          "type": "data_table",
+          "title": "Workflow runs",
+          "description": "Executions of the AoC workflows (.workflows-executions).",
+          "sampling": 1,
+          "ignore_global_filters": false,
+          "data_source": {
+            "type": "esql",
+            "query": "FROM .workflows-executions | WHERE startedAt >= ?_tstart AND startedAt <= ?_tend AND workflowId LIKE \"aoc-*\" | EVAL seconds = ROUND(duration / 1000.0, 1) | SORT startedAt DESC | LIMIT 100 | KEEP startedAt, workflowId, status, triggeredBy, seconds"
+          },
+          "metrics": [
+            {
+              "column": "seconds",
+              "label": "seconds",
+              "visible": true,
+              "alignment": "right"
+            }
+          ],
+          "rows": [
+            {
+              "column": "startedAt",
+              "label": "started",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            },
+            {
+              "column": "workflowId",
+              "label": "workflow",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": true
+            },
+            {
+              "column": "status",
+              "label": "status",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": true
+            },
+            {
+              "column": "triggeredBy",
+              "label": "trigger",
+              "visible": true,
+              "alignment": "left",
+              "click_filter": false
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

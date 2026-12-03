@@ -1,0 +1,124 @@
+name: AoC - Nightly solver
+run-name: "AoC nightly {{ 'now' | date: '%Y-%m-%d %H:%M' }}"
+description: >-
+  Runs at 00:01 and 00:30 US Eastern (AoC unlocks at midnight EST/UTC-5) and on demand.
+  Reads the calendar once, then solves every unlocked day that does not have two stars yet
+  (part 1, then part 2) via the "AoC - Solve puzzle part" workflow. Idempotent: solved
+  parts are detected from the puzzle page and skipped.
+enabled: true
+tags: [aoc]
+settings:
+  timeout: 12h
+  concurrency:
+    max: 1
+    strategy: drop
+consts:
+  year: ${AOC_YEAR}
+triggers:
+  - type: scheduled
+    with:
+      rrule:
+        freq: DAILY
+        interval: 1
+        tzid: America/New_York
+        byhour: [0]
+        byminute: [1, 30]
+  - type: manual
+    inputs:
+      - name: days
+        type: string
+        description: Optional comma-separated days to (re)try, e.g. "4" or "1,2". Default = all unlocked days without two stars.
+        required: false
+        default: ""
+      - name: submit
+        type: boolean
+        required: false
+        default: true
+
+steps:
+  # Only talk to adventofcode.com in December (the schedule fires every day of the year).
+  - name: season
+    type: data.set
+    with:
+      # at 00:01/00:30 ET the UTC month equals the ET month
+      month: "{{ execution.startedAt | date: '%m' }}"
+
+  - name: in_season
+    type: if
+    condition: "${{ execution.triggeredBy != 'manual' and variables.month != '12' }}"
+    steps:
+      - name: off_season
+        type: workflow.output
+        with:
+          status: off_season
+
+  - name: calendar
+    type: http
+    connector-id: aoc-adventofcode
+    max-step-size: 2mb
+    timeout: 30s
+    with:
+      path: "/{{ consts.year }}"
+      method: GET
+    on-failure:
+      retry:
+        max-attempts: 3
+        delay: 30s
+        condition: "${{ error.message contains '[5' or error.type == 'TimeoutError' }}"
+
+  - name: plan
+    type: data.set
+    with:
+      submit: "{% if inputs.submit == false %}false{% else %}true{% endif %}"
+      unlocked: >-
+        {%- assign labels = steps.calendar.output.data | split: 'aria-label="Day ' -%}
+        {%- for l in labels offset: 1 -%}{{ l | split: '"' | first | split: ',' | first }}{% unless forloop.last %},{% endunless %}{%- endfor -%}
+      todo: >-
+        {%- if inputs.days != blank -%}{{ inputs.days | remove: ' ' }}{%- else -%}
+        {%- assign labels = steps.calendar.output.data | split: 'aria-label="Day ' -%}
+        {%- assign out = '' -%}
+        {%- for l in labels offset: 1 -%}
+        {%- assign lab = l | split: '"' | first -%}
+        {%- unless lab contains 'two stars' -%}{%- assign d = lab | split: ',' | first -%}{%- assign out = out | append: d | append: ',' -%}{%- endunless -%}
+        {%- endfor -%}{{ out | remove_last: ',' }}{%- endif -%}
+
+  - name: log_plan
+    type: console
+    with:
+      message: "Unlocked days: [{{ variables.unlocked }}]  to solve: [{{ variables.todo }}]"
+
+  - name: each_day
+    type: foreach
+    foreach: "{{ variables.todo | split: ',' | json }}"
+    steps:
+      - name: part1
+        type: workflow.execute
+        timeout: 95m
+        with:
+          workflow-id: aoc-solve-part
+          inputs:
+            year: "${{ consts.year }}"
+            day: "${{ foreach.item | plus: 0 }}"
+            part: 1
+            submit: "${{ variables.submit == 'true' }}"
+        on-failure:
+          continue: true
+      - name: part2
+        type: workflow.execute
+        if: "${{ steps.part1.output.solved == true }}"
+        timeout: 95m
+        with:
+          workflow-id: aoc-solve-part
+          inputs:
+            year: "${{ consts.year }}"
+            day: "${{ foreach.item | plus: 0 }}"
+            part: 2
+            submit: "${{ variables.submit == 'true' }}"
+        on-failure:
+          continue: true
+
+  - name: summary
+    type: workflow.output
+    with:
+      status: done
+      days: "{{ variables.todo }}"

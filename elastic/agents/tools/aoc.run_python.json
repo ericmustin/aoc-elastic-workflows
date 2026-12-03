@@ -1,0 +1,7 @@
+{
+  "id": "aoc.run_python",
+  "type": "workflow",
+  "description": "Run a complete Python 3.12 program in an isolated sandbox (no network). Pass the full program as `code` and the text it should read from stdin as `input`. Returns stdout, stderr, exit_code, timed_out, duration_ms, and `answer` (last non-empty stdout line). Use it to test your solution on the puzzle's example input before answering.",
+  "tags": ["aoc"],
+  "configuration": {"workflow_id": "aoc-run-python", "wait_for_completion": true}
+}

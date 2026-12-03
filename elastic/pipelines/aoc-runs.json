@@ -1,0 +1,6 @@
+{
+  "description": "AoC runs: add hashed ids matching Agent Builder OTel traces (sha256, first 16 hex) so runs join to agent traces",
+  "processors": [
+    {"script": {"lang": "painless", "source": "if (ctx.conversation_id instanceof String && ctx.conversation_id.length() > 0) { ctx.conversation_hash = ctx.conversation_id.sha256().substring(0,16); } if (ctx.agent_id instanceof String && ctx.agent_id.length() > 0) { ctx.agent_hash = 'custom-' + ctx.agent_id.sha256().substring(0,16); }"}}
+  ]
+}

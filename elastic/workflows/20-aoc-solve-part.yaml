@@ -1,0 +1,509 @@
+name: AoC - Solve puzzle part
+run-name: "AoC {{ inputs.year }} day {{ inputs.day }} part {{ inputs.part }}"
+description: >-
+  Solves one Advent of Code part: fetch puzzle (input cached in Elasticsearch),
+  ask the aoc-solver agent for a Python program, check it on the example, run it on
+  the real input in the sandbox, submit, read the verdict, and retry with feedback.
+  Every attempt is logged to the aoc-runs index.
+enabled: true
+tags: [aoc]
+settings:
+  timeout: 90m
+  concurrency:
+    key: "aoc-{{ inputs.year }}-{{ inputs.day }}-{{ inputs.part }}"
+    max: 1
+    strategy: drop
+triggers:
+  - type: manual
+inputs:
+  - name: year
+    type: number
+    required: false
+    default: ${AOC_YEAR}
+  - name: day
+    type: number
+    required: true
+  - name: part
+    type: number
+    required: true
+  - name: max_attempts
+    type: number
+    required: false
+    default: 4
+  - name: submit
+    type: boolean
+    description: false = dry run (solve and log, never submit to adventofcode.com)
+    required: false
+    default: true
+  - name: replay
+    type: boolean
+    description: >-
+      Re-solve a part that is already solved, as a dry run (never submits), checking the new
+      answer against the accepted one. For demos and for testing a new sandbox.
+    required: false
+    default: false
+consts:
+  agent_id: aoc-solver
+  inference_id: ${AOC_INFERENCE_ID}
+
+steps:
+  # Normalize inputs (API runs do not apply input defaults)
+  - name: args
+    type: data.set
+    with:
+      year: "${{ inputs.year | default: ${AOC_YEAR} }}"
+      day: "${{ inputs.day }}"
+      part: "${{ inputs.part }}"
+      max_attempts: "${{ inputs.max_attempts | default: 4 }}"
+      replay: "{% if inputs.replay == true %}true{% else %}false{% endif %}"
+      submit: "{% if inputs.submit == false or inputs.replay == true %}false{% else %}true{% endif %}"
+
+  # ---------------------------------------------------------------- puzzle page
+  - name: page
+    type: http
+    connector-id: aoc-adventofcode
+    max-step-size: 2mb
+    timeout: 30s
+    with:
+      path: "/{{ variables.year }}/day/{{ variables.day }}"
+      method: GET
+    on-failure:
+      retry:
+        max-attempts: 3
+        delay: 10s
+        condition: "${{ error.message contains '[5' or error.type == 'TimeoutError' }}"
+
+  - name: puzzle
+    type: data.set
+    with:
+      puzzle_id: "{{ variables.year }}-{{ variables.day | prepend: '0' | slice: -2, 2 }}-p{{ variables.part }}"
+      solved_parts: "{{ steps.page.output.data | split: 'Your puzzle answer was' | size | minus: 1 }}"
+      has_part: "{% if variables.part == 1 %}true{% elsif steps.page.output.data contains 'id=\"part2\"' %}true{% else %}false{% endif %}"
+      known_answer: >-
+        {%- assign chunks = steps.page.output.data | split: 'Your puzzle answer was <code>' -%}
+        {%- if chunks.size > variables.part -%}{{ chunks[variables.part] | split: '</code>' | first }}{%- endif -%}
+      text: >-
+        {%- assign main = steps.page.output.data | split: '<main>' | last | split: '</main>' | first -%}
+        {%- assign arts = main | split: '<article' -%}
+        {%- for a in arts offset: 1 limit: variables.part -%}<article{{ a | split: '</article>' | first }}</article>
+        {% endfor -%}
+      unlocked_at: "{{ variables.year }}-12-{{ variables.day | prepend: '0' | slice: -2, 2 }}T05:00:00Z"
+
+  - name: stop_if_not_available
+    type: if
+    condition: "${{ variables.has_part == 'false' }}"
+    steps:
+      - name: not_available
+        type: workflow.output
+        with:
+          status: locked
+          solved: false
+
+  # ---------------------------------------------------------------- input (cached)
+  - name: cached_input
+    type: elasticsearch.search
+    with:
+      index: aoc-inputs
+      size: 1
+      query:
+        ids:
+          values: ["{{ variables.year }}-{{ variables.day }}"]
+
+  - name: fetch_input_if_needed
+    type: if
+    condition: "${{ steps.cached_input.output.hits.total.value == 0 }}"
+    steps:
+      - name: fetch_input
+        type: http
+        connector-id: aoc-adventofcode
+        max-step-size: 2mb
+        timeout: 30s
+        with:
+          path: "/{{ variables.year }}/day/{{ variables.day }}/input"
+          method: GET
+        on-failure:
+          retry:
+            max-attempts: 3
+            delay: 10s
+            condition: "${{ error.message contains '[5' or error.type == 'TimeoutError' }}"
+      - name: cache_input
+        type: elasticsearch.request
+        with:
+          method: PUT
+          path: "/aoc-inputs/_doc/{{ variables.year }}-{{ variables.day }}?refresh=true"
+          body:
+            year: "${{ variables.year }}"
+            day: "${{ variables.day }}"
+            input: "${{ steps.fetch_input.output.data }}"
+            fetched_at: "{{ 'now' | date: '%Y-%m-%dT%H:%M:%SZ' }}"
+
+  - name: reload_input
+    type: elasticsearch.search
+    with:
+      index: aoc-inputs
+      size: 1
+      query:
+        ids:
+          values: ["{{ variables.year }}-{{ variables.day }}"]
+
+  # ---------------------------------------------------------------- already solved?
+  - name: already_solved
+    type: if
+    condition: "${{ variables.solved_parts >= variables.part and variables.replay != 'true' }}"
+    steps:
+      - name: log_already_solved
+        type: elasticsearch.request
+        with:
+          method: POST
+          path: /aoc-runs/_doc?refresh=wait_for
+          body:
+            "@timestamp": "{{ 'now' | date: '%Y-%m-%dT%H:%M:%S.%LZ' }}"
+            year: "${{ variables.year }}"
+            day: "${{ variables.day }}"
+            part: "${{ variables.part }}"
+            puzzle: "{{ variables.puzzle_id }}"
+            event: already_solved
+            verdict: already_solved
+            solved: true
+            answer: "{{ variables.known_answer }}"
+            run_elapsed_s: "${{ 'now' | date: '%s' | minus: (execution.startedAt | date: '%s') }}"
+            workflow_run_id: "{{ execution.id }}"
+            workflow_id: "{{ workflow.id }}"
+      - name: done_already
+        type: workflow.output
+        with:
+          status: already_solved
+          solved: true
+          answer: "{{ variables.known_answer }}"
+
+  # ---------------------------------------------------------------- attempt loop
+  - name: init_state
+    type: data.set
+    with:
+      solved: "false"
+      final_answer: ""
+      feedback: ""
+
+  - name: attempts
+    type: while
+    condition: "${{ variables.solved != 'true' }}"
+    max-iterations:
+      limit: 6
+      on-limit: continue
+    steps:
+      - name: stop_after_max
+        type: if
+        condition: "${{ while.iteration >= variables.max_attempts }}"
+        steps:
+          - name: give_up
+            type: loop.break
+
+      # ---- previous failures for this part (from earlier runs too)
+      - name: history
+        type: elasticsearch.search
+        with:
+          index: aoc-runs
+          size: 20
+          sort: [{"@timestamp": desc}]
+          query:
+            bool:
+              filter:
+                - term: {puzzle: "{{ variables.puzzle_id }}"}
+                - terms: {verdict: [wrong, too_high, too_low, example_fail, runtime_error, duplicate_answer, dry_run_wrong]}
+
+      - name: feedback
+        type: data.set
+        with:
+          feedback: >-
+            {%- for h in steps.history.output.hits.hits -%}
+            - attempt {{ h._source.attempt }}: {{ h._source.verdict }}{% if h._source.answer %} (answer {{ h._source.answer }}){% endif %}{% if h._source.example_got %} example printed {{ h._source.example_got }} but expected {{ h._source.example_expected }}{% endif %}{% if h._source.stderr_tail %} stderr: {{ h._source.stderr_tail | truncate: 300 }}{% endif %}
+            {% endfor -%}
+
+      # ---- ask the agent (Agent Builder) for a tested program
+      - name: solve
+        type: ai.agent
+        agent-id: "{{ consts.agent_id }}"
+        inference-id: "{{ consts.inference_id }}"
+        create-conversation: true
+        timeout: 15m
+        with:
+          message: |
+            Advent of Code {{ variables.year }}, day {{ variables.day }}. Solve PART {{ variables.part }}.
+            {% if variables.part == 2 %}The puzzle text below includes part 1 and then part 2; solve part 2 (part 1's answer is shown for reference).{% endif %}
+
+            BEGIN PUZZLE TEXT (HTML)
+            {{ variables.text }}
+            END PUZZLE TEXT
+
+            {% if variables.feedback != blank %}
+            Previous attempts for this part FAILED. Do not repeat these answers; rethink the approach (re-read the puzzle for subtle rules, check edge cases, performance):
+            {{ variables.feedback }}
+            {% endif %}
+            Test your program on the example with the aoc.run_python tool before answering.
+          schema:
+            type: object
+            properties:
+              code:
+                type: string
+                description: Complete Python program. Reads stdin, prints the answer as the last line.
+              example_input:
+                type: string
+                description: The example input exactly as given in the puzzle, used to test the program.
+              example_answer:
+                type: string
+                description: The expected example answer for this part, exactly as stated in the puzzle.
+              approach:
+                type: string
+                description: One or two sentences on the algorithm.
+            required: [code, example_input, example_answer, approach]
+
+      # ---- deterministic check on the example
+      - name: run_example
+        type: workflow.execute
+        with:
+          workflow-id: aoc-run-python
+          inputs:
+            code: "${{ steps.solve.output.structured_output.code }}"
+            input: "${{ steps.solve.output.structured_output.example_input }}"
+            timeout_s: 30
+
+      - name: check_example
+        type: data.set
+        with:
+          example_got: "{{ steps.run_example.output.answer | strip }}"
+          example_expected: "{{ steps.solve.output.structured_output.example_answer | strip }}"
+          example_ok: >-
+            {%- assign a = steps.run_example.output.answer | strip -%}
+            {%- assign b = steps.solve.output.structured_output.example_answer | strip -%}
+            {%- if a == b and a != blank -%}true{%- else -%}false{%- endif -%}
+
+      - name: example_failed
+        type: if
+        condition: "${{ variables.example_ok != 'true' }}"
+        steps:
+          - name: log_example_fail
+            type: elasticsearch.request
+            with:
+              method: POST
+              path: /aoc-runs/_doc?refresh=wait_for
+              body:
+                "@timestamp": "{{ 'now' | date: '%Y-%m-%dT%H:%M:%S.%LZ' }}"
+                year: "${{ variables.year }}"
+                day: "${{ variables.day }}"
+                part: "${{ variables.part }}"
+                puzzle: "{{ variables.puzzle_id }}"
+                attempt: "${{ while.iteration | plus: 1 }}"
+                event: example_check
+                verdict: example_fail
+                solved: false
+                example_ok: false
+                example_got: "{{ variables.example_got }}"
+                example_expected: "{{ variables.example_expected }}"
+                stderr_tail: "{{ steps.run_example.output.stderr | slice: -600, 600 }}"
+                sandbox: "{{ steps.run_example.output.sandbox }}"
+                sandbox_run_url: "{{ steps.run_example.output.sandbox_run_url }}"
+                code: "${{ steps.solve.output.structured_output.code }}"
+                approach: "${{ steps.solve.output.structured_output.approach }}"
+                agent_id: "{{ consts.agent_id }}"
+                model: "{{ consts.inference_id }}"
+                conversation_id: "{{ steps.solve.output.conversation_id }}"
+                tokens_in: "${{ steps.solve.output.metadata.usage.inputTokens }}"
+                tokens_out: "${{ steps.solve.output.metadata.usage.outputTokens }}"
+                run_elapsed_s: "${{ 'now' | date: '%s' | minus: (execution.startedAt | date: '%s') }}"
+                workflow_run_id: "{{ execution.id }}"
+                workflow_id: "{{ workflow.id }}"
+          - name: next_attempt_after_example
+            type: loop.continue
+
+      # ---- run on the real input
+      - name: run_real
+        type: workflow.execute
+        with:
+          workflow-id: aoc-run-python
+          inputs:
+            code: "${{ steps.solve.output.structured_output.code }}"
+            input: "${{ steps.reload_input.output.hits.hits[0]._source.input }}"
+            timeout_s: 90
+
+      - name: real_result
+        type: data.set
+        with:
+          answer: "{{ steps.run_real.output.answer | strip }}"
+          run_ok: "{% if steps.run_real.output.exit_code == 0 and steps.run_real.output.timed_out != true and steps.run_real.output.answer != blank %}true{% else %}false{% endif %}"
+          duplicate: >-
+            {%- assign ans = steps.run_real.output.answer | strip -%}
+            {%- assign dup = 'false' -%}
+            {%- for h in steps.history.output.hits.hits -%}{%- if h._source.answer == ans -%}{%- assign dup = 'true' -%}{%- endif -%}{%- endfor -%}
+            {{ dup }}
+
+      - name: real_failed
+        type: if
+        condition: "${{ variables.run_ok != 'true' or variables.duplicate == 'true' }}"
+        steps:
+          - name: log_real_fail
+            type: elasticsearch.request
+            with:
+              method: POST
+              path: /aoc-runs/_doc?refresh=wait_for
+              body:
+                "@timestamp": "{{ 'now' | date: '%Y-%m-%dT%H:%M:%S.%LZ' }}"
+                year: "${{ variables.year }}"
+                day: "${{ variables.day }}"
+                part: "${{ variables.part }}"
+                puzzle: "{{ variables.puzzle_id }}"
+                attempt: "${{ while.iteration | plus: 1 }}"
+                event: real_run
+                verdict: "{% if variables.run_ok != 'true' %}runtime_error{% else %}duplicate_answer{% endif %}"
+                solved: false
+                example_ok: true
+                answer: "{{ variables.answer }}"
+                exit_code: "${{ steps.run_real.output.exit_code }}"
+                exec_ms: "${{ steps.run_real.output.duration_ms }}"
+                sandbox: "{{ steps.run_real.output.sandbox }}"
+                sandbox_run_url: "{{ steps.run_real.output.sandbox_run_url }}"
+                stderr_tail: "{% if steps.run_real.output.timed_out %}TIMED OUT after 90s. {% endif %}{{ steps.run_real.output.stderr | slice: -600, 600 }}"
+                code: "${{ steps.solve.output.structured_output.code }}"
+                approach: "${{ steps.solve.output.structured_output.approach }}"
+                agent_id: "{{ consts.agent_id }}"
+                model: "{{ consts.inference_id }}"
+                conversation_id: "{{ steps.solve.output.conversation_id }}"
+                tokens_in: "${{ steps.solve.output.metadata.usage.inputTokens }}"
+                tokens_out: "${{ steps.solve.output.metadata.usage.outputTokens }}"
+                run_elapsed_s: "${{ 'now' | date: '%s' | minus: (execution.startedAt | date: '%s') }}"
+                workflow_run_id: "{{ execution.id }}"
+                workflow_id: "{{ workflow.id }}"
+          - name: next_attempt_after_run
+            type: loop.continue
+
+      # ---- submit (or dry run)
+      - name: submit_or_dry_run
+        type: if
+        condition: "${{ variables.submit == 'true' }}"
+        steps:
+          - name: submit
+            type: http
+            connector-id: aoc-adventofcode
+            timeout: 30s
+            with:
+              path: "/{{ variables.year }}/day/{{ variables.day }}/answer"
+              method: POST
+              headers:
+                Content-Type: application/x-www-form-urlencoded
+              body: "level={{ variables.part }}&answer={{ variables.answer | url_encode }}"
+          - name: parse_verdict
+            type: data.set
+            with:
+              aoc_message: "{{ steps.submit.output.data | split: '<article>' | last | split: '</article>' | first | strip_html | strip | truncate: 600 }}"
+              verdict: >-
+                {%- assign m = steps.submit.output.data -%}
+                {%- if m contains "That's the right answer" -%}correct
+                {%- elsif m contains 'your answer is too high' -%}too_high
+                {%- elsif m contains 'your answer is too low' -%}too_low
+                {%- elsif m contains "That's not the right answer" -%}wrong
+                {%- elsif m contains 'You gave an answer too recently' -%}rate_limited
+                {%- elsif m contains "You don't seem to be solving the right level" -%}already_solved
+                {%- else -%}unknown{%- endif -%}
+              wait_s: >-
+                {%- assign m = steps.submit.output.data | strip_html -%}
+                {%- if m contains 'left to wait' -%}
+                {%- assign t = m | split: 'You have ' | last | split: ' left to wait' | first -%}
+                {%- if t contains 'm' -%}{%- assign mm = t | split: 'm' | first | plus: 0 -%}{%- assign ss = t | split: 'm ' | last | remove: 's' | plus: 0 -%}
+                {%- else -%}{%- assign mm = 0 -%}{%- assign ss = t | remove: 's' | plus: 0 -%}{%- endif -%}
+                {{- mm | times: 60 | plus: ss | plus: 3 -}}
+                {%- elsif m contains 'wait one minute' -%}62
+                {%- elsif m contains 'minutes before trying again' -%}{{- m | split: 'minutes before trying again' | first | split: ' ' | last | plus: 0 | times: 60 | plus: 2 -}}
+                {%- else -%}0{%- endif -%}
+        else:
+          - name: dry_run_verdict
+            type: data.set
+            with:
+              aoc_message: "dry run - not submitted"
+              verdict: "{% if variables.known_answer != blank %}{% if variables.known_answer == variables.answer %}dry_run_correct{% else %}dry_run_wrong{% endif %}{% else %}dry_run{% endif %}"
+              wait_s: "0"
+
+      - name: log_attempt
+        type: elasticsearch.request
+        with:
+          method: POST
+          path: /aoc-runs/_doc?refresh=wait_for
+          body:
+            "@timestamp": "{{ 'now' | date: '%Y-%m-%dT%H:%M:%S.%LZ' }}"
+            year: "${{ variables.year }}"
+            day: "${{ variables.day }}"
+            part: "${{ variables.part }}"
+            puzzle: "{{ variables.puzzle_id }}"
+            attempt: "${{ while.iteration | plus: 1 }}"
+            event: "{% if variables.submit == 'true' %}submitted{% elsif variables.replay == 'true' %}replay{% else %}dry_run{% endif %}"
+            verdict: "{{ variables.verdict }}"
+            solved: "${{ variables.verdict == 'correct' }}"
+            answer: "{{ variables.answer }}"
+            example_ok: true
+            example_got: "{{ variables.example_got }}"
+            example_expected: "{{ variables.example_expected }}"
+            exit_code: "${{ steps.run_real.output.exit_code }}"
+            exec_ms: "${{ steps.run_real.output.duration_ms }}"
+            sandbox: "{{ steps.run_real.output.sandbox }}"
+            sandbox_run_url: "{{ steps.run_real.output.sandbox_run_url }}"
+            code: "${{ steps.solve.output.structured_output.code }}"
+            code_lines: "${{ steps.solve.output.structured_output.code | newline_to_br | split: '<br />' | size }}"
+            approach: "${{ steps.solve.output.structured_output.approach }}"
+            agent_id: "{{ consts.agent_id }}"
+            model: "{{ consts.inference_id }}"
+            conversation_id: "{{ steps.solve.output.conversation_id }}"
+            tokens_in: "${{ steps.solve.output.metadata.usage.inputTokens }}"
+            tokens_out: "${{ steps.solve.output.metadata.usage.outputTokens }}"
+            aoc_message: "{{ variables.aoc_message }}"
+            wait_s: "${{ variables.wait_s | plus: 0 }}"
+            unlocked_at: "{{ variables.unlocked_at }}"
+            seconds_since_unlock: "${{ 'now' | date: '%s' | minus: (variables.unlocked_at | date: '%s') }}"
+            run_elapsed_s: "${{ 'now' | date: '%s' | minus: (execution.startedAt | date: '%s') }}"
+            workflow_run_id: "{{ execution.id }}"
+            workflow_id: "{{ workflow.id }}"
+
+      - name: handle_verdict
+        type: switch
+        expression: "{{ variables.verdict }}"
+        cases:
+          - match: correct
+            steps:
+              - name: mark_solved
+                type: data.set
+                with:
+                  solved: "true"
+                  final_answer: "{{ variables.answer }}"
+          - match: already_solved
+            steps:
+              - name: mark_already
+                type: data.set
+                with:
+                  solved: "true"
+          - match: dry_run_correct
+            steps:
+              - name: stop_replay_correct
+                type: data.set
+                with:
+                  solved: "true"
+                  final_answer: "{{ variables.answer }}"
+          - match: dry_run
+            steps:
+              - name: stop_dry_run
+                type: data.set
+                with:
+                  solved: "true"
+                  final_answer: "{{ variables.answer }}"
+        default:
+          - name: cooldown
+            type: if
+            condition: "${{ variables.wait_s != '0' and variables.wait_s != blank }}"
+            steps:
+              - name: wait_cooldown
+                type: wait
+                with:
+                  duration: "{{ variables.wait_s | plus: 0 }}s"
+
+  - name: result
+    type: workflow.output
+    with:
+      status: "{% if variables.solved == 'true' %}solved{% else %}unsolved{% endif %}"
+      solved: "${{ variables.solved == 'true' }}"
+      answer: "{{ variables.final_answer }}"

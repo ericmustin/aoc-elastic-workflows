@@ -1,0 +1,117 @@
+{
+  "settings": {
+    "index.mode": "lookup",
+    "index.default_pipeline": "aoc-runs"
+  },
+  "mappings": {
+    "dynamic": false,
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "year": {
+        "type": "integer"
+      },
+      "day": {
+        "type": "integer"
+      },
+      "part": {
+        "type": "integer"
+      },
+      "puzzle": {
+        "type": "keyword"
+      },
+      "attempt": {
+        "type": "integer"
+      },
+      "event": {
+        "type": "keyword"
+      },
+      "verdict": {
+        "type": "keyword"
+      },
+      "solved": {
+        "type": "boolean"
+      },
+      "answer": {
+        "type": "keyword"
+      },
+      "example_expected": {
+        "type": "keyword"
+      },
+      "example_got": {
+        "type": "keyword"
+      },
+      "example_ok": {
+        "type": "boolean"
+      },
+      "code": {
+        "type": "text",
+        "index": false
+      },
+      "code_lines": {
+        "type": "integer"
+      },
+      "approach": {
+        "type": "text"
+      },
+      "exec_ms": {
+        "type": "long"
+      },
+      "exit_code": {
+        "type": "integer"
+      },
+      "stderr_tail": {
+        "type": "text"
+      },
+      "agent_id": {
+        "type": "keyword"
+      },
+      "model": {
+        "type": "keyword"
+      },
+      "conversation_id": {
+        "type": "keyword"
+      },
+      "tokens_in": {
+        "type": "long"
+      },
+      "tokens_out": {
+        "type": "long"
+      },
+      "aoc_message": {
+        "type": "text"
+      },
+      "wait_s": {
+        "type": "integer"
+      },
+      "workflow_run_id": {
+        "type": "keyword"
+      },
+      "workflow_id": {
+        "type": "keyword"
+      },
+      "unlocked_at": {
+        "type": "date"
+      },
+      "seconds_since_unlock": {
+        "type": "long"
+      },
+      "conversation_hash": {
+        "type": "keyword"
+      },
+      "agent_hash": {
+        "type": "keyword"
+      },
+      "run_elapsed_s": {
+        "type": "long"
+      },
+      "sandbox": {
+        "type": "keyword"
+      },
+      "sandbox_run_url": {
+        "type": "keyword"
+      }
+    }
+  }
+}

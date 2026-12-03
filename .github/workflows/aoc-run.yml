@@ -1,0 +1,74 @@
+# Sandbox runner for the Elastic workflow "AoC - Run Python".
+# The Elastic workflow dispatches this with the program, its stdin and a timeout, polls the
+# run, and reads the result from this job's log (one base64 line between markers).
+# The program runs in a container with no network, no credentials and a read-only rootfs,
+# on a fresh GitHub-hosted VM. Nothing is committed to the repository and no secrets are used.
+name: aoc-run
+run-name: "aoc-run ${{ inputs.job_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Correlation id (the Elastic workflow execution id)
+        required: true
+        type: string
+      code:
+        description: Python program to run
+        required: true
+        type: string
+      input:
+        description: Text passed on stdin
+        required: false
+        type: string
+      timeout_s:
+        description: Wall-clock limit in seconds (max 120)
+        required: false
+        type: string
+        default: "60"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      JOB_ID: ${{ inputs.job_id }}   # via env, never interpolated into a script
+    steps:
+      - name: Validate job id
+        id: check
+        run: '[[ "$JOB_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "::error::invalid job_id"; exit 1; }'
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: sandbox
+
+      - name: Get sandbox image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          img="ghcr.io/${GITHUB_REPOSITORY,,}/sandbox:latest"
+          if echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1 \
+             && docker pull -q "$img" >/dev/null; then
+            echo "pulled $img"
+          else
+            echo "::warning::could not pull $img (run the sandbox-image workflow once); building locally"
+            docker build -q -t "$img" sandbox >/dev/null
+          fi
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          echo "IMAGE=$img" >> "$GITHUB_ENV"
+          docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$img" | grep '^PYTHON_VERSION=' | sed 's/^PYTHON_/PY_/' >> "$GITHUB_ENV"
+
+      - name: Prepare job
+        run: python3 sandbox/job.py prepare "$RUNNER_TEMP/job"
+
+      - name: Run program (no network, no credentials)
+        run: python3 sandbox/job.py run "$RUNNER_TEMP/job"
+
+      - name: Emit result
+        if: always() && steps.check.outcome == 'success'
+        run: python3 sandbox/job.py emit "$RUNNER_TEMP/job"
