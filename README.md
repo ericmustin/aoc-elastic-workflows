@@ -1,138 +1,94 @@
-# Advent of Code with Elastic Workflows + Agent Builder
+# Advent of Code, solved by Elastic Workflows + Agent Builder
 
-An Elastic (Serverless) project that solves [Advent of Code](https://adventofcode.com) unattended. A
-scheduled **Elastic Workflow** fetches each puzzle when it unlocks. An **Agent Builder** agent
-writes a Python program and tests it on the puzzle's example. The program runs on **GitHub Actions**
-in your own copy of this repo, inside a container with no network. The workflow then runs it on the
-real input, submits the answer, reads AoC's verdict and retries with feedback. Every step shows up in
-a Kibana dashboard: workflow runs, agent OTel traces, tokens, attempts and the GitHub run that
-executed each program.
+Every night at midnight US Eastern, an Elastic workflow fetches the new Advent of Code puzzle. An
+Agent Builder agent writes a Python program, GitHub Actions runs it in a sandbox, and the workflow
+submits the answer and retries on wrong answers. Every step shows up in Kibana.
 
-```
- ┌─────────────── Elastic Serverless ──────────────────────────────────────────────┐
- │                                                                                  │
- │  AoC - Nightly solver (scheduled 00:01 & 00:30 America/New_York, + manual)       │
- │    └─ reads calendar ─► for each unlocked day without ⭐⭐:                       │
- │         AoC - Solve puzzle part  (part 1, then part 2)                           │
- │           1. GET puzzle page  ───────────────────────────────► adventofcode.com  │
- │           2. input: cached in `aoc-inputs` (fetched once)                         │
- │           3. while not solved (≤ 4 attempts):                                     │
- │              a. ai.agent ─► Agent "aoc-solver" (Claude via Elastic Inference)    │
- │                   └─ tool aoc.run_python ─► workflow "AoC - Run Python" ─┐        │
- │              b. run program on example  ─► AoC - Run Python ─────────────┤        │
- │              c. run program on real input ─► AoC - Run Python ───────────┤        │
- │              d. POST answer ─────────────────────────────────► adventofcode.com  │
- │              e. parse verdict, log to `aoc-runs`, cooldown, feed back failures   │
- │                                                                         │        │
- │  Dashboard: aoc-runs ⨝ traces-agent_builder.otel-default ⨝ .workflows-*  │        │
- └─────────────────────────────────────────────────────────────────────────┼────────┘
-                       workflow_dispatch {code, input}  ▲ poll run, read the  │
-                                                        │ result from job log ▼
-                    GitHub Actions in your copy of this repo: .github/workflows/aoc-run.yml
-                    fresh VM ─► docker run --network none --read-only --user nobody ...
-```
+![Dashboard](docs/dashboard.png)
+
+There is almost no code here. It's Elastic configuration (workflows, an agent, indices and a
+dashboard), one GitHub workflow that runs the generated programs, and a small `deploy.py` that
+uploads it all.
+
+## How it works
+
+1. **AoC - Nightly solver** (`30-aoc-nightly.yaml`) runs at 00:01 and 00:30 US Eastern. It reads
+   your AoC calendar and calls the next workflow for each part without a star.
+2. **AoC - Solve puzzle part** (`20-aoc-solve-part.yaml`) does the following:
+   - Fetches the puzzle and your input (cached in the `aoc-inputs` index).
+   - Asks the **aoc-solver** agent for a program. The agent tests its program on the puzzle's
+     example with its one tool, `aoc.run_python`.
+   - Checks the example, runs the real input and submits the answer.
+   - On a wrong answer, it waits out AoC's cooldown and tries again with feedback, up to 4 times.
+
+   Every attempt is logged to the `aoc-runs` index.
+3. **AoC - Run Python** (`10-aoc-run-python.yaml`) is the only place code runs. It starts the
+   `aoc-run` GitHub workflow with the program and its input. It then waits for the run to finish
+   and reads the result from the run's log. One run takes about 25 seconds.
+4. The **dashboard** joins `aoc-runs` with Agent Builder's OpenTelemetry traces. It shows tokens,
+   LLM calls and tool calls for each puzzle part.
 
 ## What's in the repo
 
-| Path | What |
-|---|---|
-| `.github/workflows/aoc-run.yml` | The sandbox: runs one program per dispatch. No secrets, nothing committed |
-| `.github/workflows/sandbox-image.yml` | Builds the sandbox image (Python 3.12 + numpy, networkx, sympy, z3) to GHCR |
-| `sandbox/job.py`, `sandbox/Dockerfile` | What `aoc-run` executes (prepare the job, run it in the locked-down container, print the result), and the image it runs in |
-| `elastic/workflows/` | `aoc-run-python` (the only place code runs), `aoc-solve-part`, `aoc-nightly` |
-| `elastic/agents/` | The `aoc-solver` agent and its `aoc.run_python` workflow tool |
-| `elastic/indices/`, `elastic/pipelines/` | `aoc-runs` (lookup-mode index, so ES\|QL can `LOOKUP JOIN` it to traces), `aoc-inputs`, and an ingest pipeline that hashes the conversation and agent ids the same way Agent Builder's traces do |
-| `elastic/dashboards/` | Dashboard (Kibana Dashboards API, all ES\|QL panels), generated by `scripts/build_dashboard.py` |
-| `scripts/deploy.py` | Idempotent deploy of everything above (standard library only) |
-| `scripts/wf.py` | Run a workflow from the CLI and print each step's result |
+```
+elastic/
+  workflows/10-aoc-run-python.yaml   run a program on GitHub Actions, return its output
+  workflows/20-aoc-solve-part.yaml   solve one part: puzzle → agent → run → submit → retry
+  workflows/30-aoc-nightly.yaml      the schedule: solve every unlocked part
+  agents/                            the aoc-solver agent and its aoc.run_python tool
+  indices/, pipelines/               aoc-runs (every attempt) and aoc-inputs (cached inputs)
+  dashboards/                        the dashboard above
+.github/workflows/
+  aoc-run.yml                        the sandbox: runs one program per run
+  sandbox-image.yml                  builds the sandbox image from sandbox/Dockerfile
+sandbox/Dockerfile                   Python 3.12 + numpy, networkx, sympy, z3
+deploy.py                            uploads elastic/ to your project (standard library only)
+```
 
 ## Setup
 
-You need:
-- An Elastic Serverless project with Workflows and Agent Builder, and an API key for it.
-- Your own copy of this repo on GitHub. Use **Use this template** to make one (it can be private),
-  or fork it and enable Actions on the fork's Actions tab.
+You need an Elastic Serverless project with Workflows and Agent Builder, an API key for it, and
+Python 3.
 
-1. **GitHub token.** Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new)
-   with access to only your copy of the repo and one permission, **Actions: Read and write**. Elastic
-   uses it to start `aoc-run` and read its log. It can't read or change code, or see secrets.
-2. **Configure.** `cp .env.example .env` and fill in the Kibana/ES URLs, the API key, your AoC session
-   cookie, `AOC_GITHUB_REPO=you/your-copy` and `AOC_GITHUB_DISPATCH_TOKEN`.
-3. **Deploy and try it:**
+1. Click **Use this template** to make your own copy of this repo. It can be private.
+2. Create a [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
+   with access to only your copy and a single permission, **Actions: Read and write**. Elastic
+   uses it to start `aoc-run` and read its logs.
+3. Copy your AoC `session` cookie: on adventofcode.com, open DevTools → Application → Cookies.
+4. `cp .env.example .env` and fill it in.
+5. `python3 deploy.py`. The first run also builds the sandbox image on GitHub, which takes about a
+   minute.
+6. In Kibana, go to **Workflows → AoC - Solve puzzle part → Run** with
+   `{"day": 1, "part": 1, "submit": false}` for a dry run. From then on, the nightly workflow runs
+   on its own. You can also run it by hand.
 
-```bash
-python3 scripts/deploy.py      # also starts the first sandbox-image build on GitHub
-python3 scripts/wf.py aoc-run-python '{"code":"print(sum(map(int, input().split())))","input":"1 2 3"}'
-python3 scripts/wf.py aoc-solve-part '{"day":1,"part":1,"submit":false}'   # dry run, never submits
-python3 scripts/wf.py aoc-nightly '{}'                                     # solve everything unlocked
-```
+To re-solve a part you've already solved, for a demo, run it with `"replay": true`. It never
+submits, and it checks the new answer against your accepted one.
 
-To demo a part you've already solved, run `aoc-solve-part` with `"replay": true`. It re-solves the
-part as a dry run and checks the new answer against the accepted one (verdict `dry_run_correct` or
-`dry_run_wrong`).
+## Safety
 
-`AOC_SESSION` is the `session` cookie from adventofcode.com (DevTools → Application → Cookies).
-It and the GitHub token are stored only in the encrypted secret headers of the `aoc-adventofcode`
-and `aoc-github` connectors. Neither one appears in a workflow's YAML or in any log.
+- **The generated program is sandboxed.** It runs on a fresh GitHub-hosted VM inside a container
+  with:
+  - no network
+  - no credentials or environment
+  - a read-only filesystem, with only its code and input mounted
+  - memory, process and file-size limits, and a time limit
 
-Options in `.env`:
-- `AOC_INFERENCE_ID` picks the model. The default is `.anthropic-claude-5.5-opus-chat_completion`.
-- `AOC_USER_AGENT` is the contact string sent to AoC.
-
-## How the GitHub sandbox works
-
-Workflows can't execute code, so all execution goes through the `aoc-run-python` workflow.
-- **Inputs:** `code`, `input`, `timeout_s`.
-- **Outputs:** `stdout`, `answer`, `stderr`, `exit_code`, `timed_out`, `duration_ms`, `sandbox`, `sandbox_run_url`.
-
-The GitHub variant works like this:
-1. Dispatches `aoc-run.yml` with the program and input as `workflow_dispatch` inputs
-   (`return_run_details` gives it the run id).
-2. Polls the run every 3s.
-3. Reads the result from the job log. It's one base64 line between markers, decoded with Liquid's
-   `base64_decode | json_parse`.
-
-A round trip takes about 20–30s: about 5s of queueing, 6s to pull the image, then the program.
-
-On the runner, the program runs with `docker run`:
-- `--network none`, so no DNS, TCP or cloud metadata
-- `--read-only` with a 64 MB `/tmp`, user 65534, `--cap-drop ALL`, `no-new-privileges`
-- 1.5 GB of memory, 128 pids, a 16 MB file size limit, and a wall-clock timeout
-- Only the program and its input are mounted, read-only. It gets no environment variables, tokens or
-  Docker socket, and every run is on a fresh VM.
-- Its output is base64-encoded before it reaches the log, so it can't inject workflow commands or
-  fake a result.
-
-The job's own `GITHUB_TOKEN` is limited to `contents: read, packages: read`. The repo needs no secrets.
-
-Limits and costs:
-- **Payload size.** GitHub caps dispatch inputs at about 65,000 JSON characters, so the program plus
-  the input can be up to about 58 KB. AoC inputs are usually 1–30 KB. Larger ones fail with a clear
-  message.
-- **Visibility.** On a public repo, anyone can see run inputs and logs, which include the puzzle input,
-  the program and its output. The repository itself never contains them.
-- **Cost.** Actions minutes are free on public repos. A private repo on the Free plan gets 2,000
-  minutes a month, and a December uses roughly 300–500.
-
-### Other sandboxes
-
-To run code somewhere else (E2B, Piston, Judge0, AWS Lambda via the `aws_lambda.invoke` step, your own
-container service), replace `elastic/workflows/10-aoc-run-python.yaml` with a workflow that has the same
-inputs and outputs. The agent's tool and the solver workflow won't need changes.
+  Its output reaches the log base64-encoded, so it can't fake a result.
+- **Secrets live only in Elastic.** The AoC cookie and the GitHub token are stored encrypted in two
+  Elastic connectors. The repo needs no secrets.
+- **Public repos show their runs.** On a public repo, anyone can see the Actions runs, including
+  the program and puzzle input sent to each one. Puzzle inputs are never committed to the repo.
+- **Inputs must fit in a dispatch.** GitHub limits the data sent to a run to about 58 KB of program
+  plus input. AoC inputs are usually under 30 KB.
 
 ## Being a good AoC citizen
 
-The AoC creator asks that people not use AI to solve the puzzles. Treat this repo as a demo of
-automation and observability. Don't use it to compete on private leaderboards whose owners
-haven't agreed to it. The global leaderboard no longer exists.
+The AoC creator asks people not to use AI to solve the puzzles. Treat this as a demo of automation
+and observability, and keep it off leaderboards whose owners haven't agreed to it.
 
 The workflows follow AoC's automation guidelines:
-- Each input is downloaded once and cached.
+- Each input is downloaded once.
 - There is one calendar request per scheduled run, and nothing outside December.
-- Retries only happen on 5xx errors or timeouts.
-- AoC's cooldown after a wrong answer is honored.
-- An answer that was already rejected is never resubmitted.
-- Requests carry a User-Agent from `AOC_USER_AGENT`.
-
-**Do not commit puzzle text or inputs.** This repo contains neither. Inputs live only in your
-`aoc-inputs` index, and `.gitignore` blocks the usual input file names.
+- AoC's cooldowns are honored, and a rejected answer is never resubmitted.
+- Requests carry the User-Agent you set in `AOC_USER_AGENT`.

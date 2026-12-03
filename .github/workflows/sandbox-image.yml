@@ -1,5 +1,6 @@
-# Builds the sandbox image (Python 3.12 + numpy, networkx, sympy, z3) to
-# ghcr.io/<owner>/<repo>/sandbox:latest so aoc-run can pull it instead of building.
+# Builds sandbox/Dockerfile (Python 3.12 + numpy, networkx, sympy, z3) and pushes it to
+# ghcr.io/<owner>/<repo>/sandbox:latest, which aoc-run uses. Runs when the Dockerfile changes;
+# deploy.py starts it once for a new copy of the repo.
 name: sandbox-image
 on:
   push:

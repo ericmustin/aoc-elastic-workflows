@@ -1,74 +1,88 @@
-# Sandbox runner for the Elastic workflow "AoC - Run Python".
-# The Elastic workflow dispatches this with the program, its stdin and a timeout, polls the
-# run, and reads the result from this job's log (one base64 line between markers).
-# The program runs in a container with no network, no credentials and a read-only rootfs,
-# on a fresh GitHub-hosted VM. Nothing is committed to the repository and no secrets are used.
+# The sandbox. The Elastic workflow "AoC - Run Python" dispatches this with a program and its
+# stdin, waits for the run to finish, and reads the result line printed by the last step.
+# The program runs in a container with no network, no credentials and a read-only filesystem.
 name: aoc-run
 run-name: "aoc-run ${{ inputs.job_id }}"
 
 on:
   workflow_dispatch:
     inputs:
-      job_id:
-        description: Correlation id (the Elastic workflow execution id)
-        required: true
-        type: string
-      code:
-        description: Python program to run
-        required: true
-        type: string
-      input:
-        description: Text passed on stdin
-        required: false
-        type: string
-      timeout_s:
-        description: Wall-clock limit in seconds (max 120)
-        required: false
-        type: string
-        default: "60"
+      job_id: { description: "Id of the Elastic workflow run", required: true, type: string }
+      code: { description: "Python program", required: true, type: string }
+      input: { description: "Text for stdin", required: false, type: string }
+      timeout_s: { description: "Time limit in seconds (max 120)", required: false, type: string, default: "60" }
 
 permissions:
   contents: read
-  packages: read
+  packages: read # pull the sandbox image
 
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
-      JOB_ID: ${{ inputs.job_id }}   # via env, never interpolated into a script
+      JOB: /tmp/aoc/job # program + input, mounted read-only into the container
+      OUT: /tmp/aoc/out # stdout, stderr, exit code
+      IMAGE: ghcr.io/${{ github.repository }}/sandbox:latest
     steps:
-      - name: Validate job id
-        id: check
-        run: '[[ "$JOB_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || { echo "::error::invalid job_id"; exit 1; }'
-
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-          sparse-checkout: sandbox
-
-      - name: Get sandbox image
+      - name: Pull the sandbox image
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          img="ghcr.io/${GITHUB_REPOSITORY,,}/sandbox:latest"
-          if echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1 \
-             && docker pull -q "$img" >/dev/null; then
-            echo "pulled $img"
-          else
-            echo "::warning::could not pull $img (run the sandbox-image workflow once); building locally"
-            docker build -q -t "$img" sandbox >/dev/null
+          IMAGE="${IMAGE,,}"   # registry paths must be lowercase
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null
+          docker pull -q "$IMAGE" || { echo "::error::No sandbox image yet: run the sandbox-image workflow once."; exit 1; }
+          docker logout ghcr.io
+
+      - name: Write the program and its input
+        run: |
+          mkdir -p "$JOB" "$OUT" && chmod 755 "$JOB"
+          # read from the event file, so the program is never pasted into a shell command
+          jq -j '.inputs.code' "$GITHUB_EVENT_PATH" > "$JOB/solution.py"
+          jq -j '.inputs.input // ""' "$GITHUB_EVENT_PATH" > "$JOB/input.txt"
+          chmod 644 "$JOB"/*
+          echo "$(wc -c < "$JOB/solution.py") bytes of code, $(wc -c < "$JOB/input.txt") bytes of input"
+
+      - name: Run it (no network, no credentials)
+        env:
+          TIMEOUT_S: ${{ inputs.timeout_s }}
+        run: |
+          T="${TIMEOUT_S%%.*}"; [[ "$T" =~ ^[0-9]+$ ]] || T=60; T=$(( T < 1 ? 1 : T > 120 ? 120 : T ))
+          start=$(date +%s%3N)
+          set +e
+          timeout $((T + 30)) docker run --name sandbox -i \
+            --network none --read-only --tmpfs /tmp:size=64m \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1536m --memory-swap 1536m --pids-limit 128 --cpus 2 \
+            --ulimit fsize=16777216 --ulimit nofile=256 \
+            -v "$JOB:/job:ro" -w /tmp -e HOME=/tmp -e PYTHONHASHSEED=0 \
+            "$IMAGE" timeout -k 2 "$T" python -I /job/solution.py \
+            < "$JOB/input.txt" > "$OUT/stdout" 2> "$OUT/stderr"
+          code=$?
+          echo $(( $(date +%s%3N) - start )) > "$OUT/duration_ms"
+          if [ "$code" = 124 ]; then echo "[sandbox] timed out after ${T}s" >> "$OUT/stderr"; fi
+          if [ "$(docker inspect -f '{{.State.OOMKilled}}' sandbox)" = true ]; then
+            echo "[sandbox] killed: out of memory (1.5 GB limit)" >> "$OUT/stderr"
           fi
-          docker logout ghcr.io >/dev/null 2>&1 || true
-          echo "IMAGE=$img" >> "$GITHUB_ENV"
-          docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$img" | grep '^PYTHON_VERSION=' | sed 's/^PYTHON_/PY_/' >> "$GITHUB_ENV"
+          docker rm -f sandbox > /dev/null
+          echo "$code" > "$OUT/exit_code"
+          echo "exit code $code, $(wc -c < "$OUT/stdout") bytes of output, $(cat "$OUT/duration_ms") ms"
 
-      - name: Prepare job
-        run: python3 sandbox/job.py prepare "$RUNNER_TEMP/job"
-
-      - name: Run program (no network, no credentials)
-        run: python3 sandbox/job.py run "$RUNNER_TEMP/job"
-
-      - name: Emit result
-        if: always() && steps.check.outcome == 'success'
-        run: python3 sandbox/job.py emit "$RUNNER_TEMP/job"
+      # One line the Elastic workflow parses. Base64, so the program's output can't fake it
+      # or inject GitHub workflow commands.
+      - name: Report the result
+        if: always()
+        run: |
+          mkdir -p "$OUT"; touch "$OUT/stdout" "$OUT/stderr"
+          if [ ! -f "$OUT/exit_code" ]; then
+            echo "[sandbox] the runner failed before the program finished; see this GitHub run" >> "$OUT/stderr"
+            echo -1 > "$OUT/exit_code"; echo 0 > "$OUT/duration_ms"
+          fi
+          result=$(jq -cn \
+            --rawfile stdout <(tail -c 16384 "$OUT/stdout") \
+            --rawfile stderr <(tail -c 8192 "$OUT/stderr") \
+            --argjson exit_code "$(cat "$OUT/exit_code")" \
+            --argjson duration_ms "$(cat "$OUT/duration_ms")" \
+            '{stdout: $stdout, stderr: $stderr, exit_code: $exit_code, duration_ms: $duration_ms, timed_out: ($exit_code == 124)}')
+          echo "##AOC_RESULT_BEGIN## $(printf '%s' "$result" | base64 -w0) ##AOC_RESULT_END##"
